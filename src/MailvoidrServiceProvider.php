@@ -17,7 +17,8 @@ class MailvoidrServiceProvider extends ServiceProvider
             $config = $app['config']['mailvoidr'];
 
             return new MailvoidrClient(
-                apiKey: (string) $config['api_key'],
+                apiKey: (string) ($config['api_key'] ?? ''),
+                baseUrl: (string) ($config['base_url'] ?? MailvoidrDefaults::BASE_URL),
             );
         });
 

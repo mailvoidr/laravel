@@ -36,11 +36,7 @@ class MailvoidrTransport extends AbstractTransport
             'subject' => (string) $email->getSubject(),
         ];
 
-        $from = $this->resolveFromAddress($envelope);
-
-        if ($from !== null) {
-            $payload['from'] = $from;
-        }
+        $this->applyFrom($payload, $envelope);
 
         $cc = $this->emailAddresses($email->getCc());
 
@@ -106,16 +102,20 @@ class MailvoidrTransport extends AbstractTransport
         return $addresses === [] ? null : $addresses[0]->getAddress();
     }
 
-    private function resolveFromAddress(Envelope $envelope): ?string
+    /**
+     * @param  array<string, mixed>  $payload
+     */
+    private function applyFrom(array &$payload, Envelope $envelope): void
     {
-        $sender = $envelope->getSender()->getAddress();
-        $appFrom = (string) config('mail.from.address', '');
+        $sender = $envelope->getSender();
+        $address = $sender->getAddress() ?: (string) config('mailvoidr.from_address', 'hello@mailvoidr.com');
+        $name = $sender->getName() ?: config('mailvoidr.from_name');
 
-        if ($sender === '' || $sender === $appFrom) {
-            return null;
+        $payload['from'] = $address;
+
+        if (filled($name)) {
+            $payload['from_name'] = (string) $name;
         }
-
-        return $sender;
     }
 
     /**
