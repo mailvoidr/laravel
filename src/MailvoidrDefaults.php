@@ -2,6 +2,8 @@
 
 namespace Mailvoidr\Laravel;
 
+use Illuminate\Support\Str;
+
 final class MailvoidrDefaults
 {
     public const BASE_URL = 'https://api.mailvoidr.com/api/v1';
@@ -10,17 +12,22 @@ final class MailvoidrDefaults
 
     public const TIMEOUT = 30;
 
-    public const LIVE_KEY_PREFIX = 'mvdr_live_';
+    public const MAX_RETRIES = 2;
 
-    public const TEST_KEY_PREFIX = 'mvdr_test_';
+    public const VERSION = '0.2.0';
+
+    /** Keys made before the rename start with `mvdr_` and keep working. */
+    private const LIVE_KEY_PREFIXES = ['mailvoidr_live_', 'mvdr_live_'];
+
+    private const TEST_KEY_PREFIXES = ['mailvoidr_test_', 'mvdr_test_'];
 
     public static function isLiveKey(string $apiKey): bool
     {
-        return str_starts_with($apiKey, self::LIVE_KEY_PREFIX);
+        return Str::startsWith($apiKey, self::LIVE_KEY_PREFIXES);
     }
 
     public static function isTestKey(string $apiKey): bool
     {
-        return str_starts_with($apiKey, self::TEST_KEY_PREFIX);
+        return Str::startsWith($apiKey, self::TEST_KEY_PREFIXES);
     }
 }

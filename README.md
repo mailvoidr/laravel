@@ -14,12 +14,12 @@ composer require mailvoidr/laravel
 
 ```env
 MAIL_MAILER=mailvoidr
-MAILVOIDR_API_KEY=mvdr_live_your_key_here
+MAILVOIDR_API_KEY=mailvoidr_live_your_key_here
 MAILVOIDR_FROM_ADDRESS=hello@mail.yourdomain.com
 MAILVOIDR_FROM_NAME=Acme
 ```
 
-Get keys from Dashboard → **API Keys** (Live or Test tab). Use a live key (`mvdr_live_...`) in production and a test key (`mvdr_test_...`) in staging or CI — same env vars, same mailer.
+Get keys from Dashboard → **API Keys** (Live or Test tab). Older `mvdr_` keys keep working. Use a live key (`mailvoidr_live_...`) in production and a test key (`mailvoidr_test_...`) in staging or CI — same env vars, same mailer.
 
 Laravel also reads `MAIL_FROM_ADDRESS` and `MAIL_FROM_NAME` as fallbacks.
 
@@ -38,7 +38,7 @@ For tests, point `.env.testing` or `phpunit.xml` at a test key:
 
 ```xml
 <env name="MAIL_MAILER" value="mailvoidr"/>
-<env name="MAILVOIDR_API_KEY" value="mvdr_test_..."/>
+<env name="MAILVOIDR_API_KEY" value="mailvoidr_test_..."/>
 ```
 
 Override sender per mailable:
@@ -60,14 +60,23 @@ $response = Mailvoidr::send([
     'html' => '<h1>Hey Riya</h1>',
 ]);
 
+// Safe to retry: the same key never sends twice
+Mailvoidr::send($payload, idempotencyKey: "welcome-{$user->id}");
+
+// Send a saved template
+Mailvoidr::send(['to' => 'riya@example.com', 'template_id' => '...', 'variables' => ['name' => 'Riya']]);
+
 // Live key — fetch delivery status
-$send = Mailvoidr::getSend($response->id);
+$send = Mailvoidr::getSend($response->id); // $send->status, $send->recipients
 
 // Test key — list captured messages
 $messages = Mailvoidr::messages(['unread' => true]);
 $message = Mailvoidr::message($response->id);
 $raw = Mailvoidr::messageRaw($response->id);
+Mailvoidr::clearMessages();
 ```
+
+Attachments are not supported yet: an email with attachments is sent without them, and a warning is logged.
 
 Inject the client:
 
@@ -77,11 +86,30 @@ use Mailvoidr\Laravel\Client\MailvoidrClient;
 public function __construct(private MailvoidrClient $mailvoidr) {}
 ```
 
+## Audiences and campaigns
+
+These need a live key with the right scopes.
+
+```php
+$audience = Mailvoidr::createAudience(['name' => 'Newsletter']);
+
+Mailvoidr::addSubscriber($audience['id'], ['email' => 'riya@example.com', 'first_name' => 'Riya']);
+
+// Saved as a draft. You send it from the Mailvoidr dashboard.
+Mailvoidr::createCampaign([
+    'name' => 'March update',
+    'audience_id' => $audience['id'],
+    'from' => 'news@yourdomain.com',
+    'subject' => 'What we shipped in March',
+    'html' => '<p>...</p>',
+]);
+```
+
 ## Testing with Pest / PHPUnit
 
 ```xml
 <env name="MAIL_MAILER" value="mailvoidr"/>
-<env name="MAILVOIDR_API_KEY" value="mvdr_test_..."/>
+<env name="MAILVOIDR_API_KEY" value="mailvoidr_test_..."/>
 ```
 
 Assert mail was captured:
@@ -98,6 +126,11 @@ Or send via Laravel Mail and inspect the sandbox inbox the same way.
 `MailvoidrException` is thrown on `402` (plan limit), `403` (wrong key type or missing scope), `422` (validation), and other non-success responses. Mail transports wrap these as `TransportException`.
 
 Live-only methods (`getSend`) require a live key. Sandbox methods (`messages`, `message`, `messageRaw`) require a test key. `send()` works with either prefix.
+
+## Upgrading to 0.2
+
+- `id` on `SendEmailResponse` and `EmailSend` is now a string, matching the API.
+- `messageId` can be `null`.
 
 ## Optional config
 

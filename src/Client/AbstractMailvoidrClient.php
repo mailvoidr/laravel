@@ -2,18 +2,22 @@
 
 namespace Mailvoidr\Laravel\Client;
 
+use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\PendingRequest;
+use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Sleep;
 use Mailvoidr\Laravel\Exceptions\MailvoidrException;
 use Mailvoidr\Laravel\MailvoidrDefaults;
 
 abstract class AbstractMailvoidrClient
 {
     public function __construct(
-        protected readonly string $apiKey,
+        #[\SensitiveParameter] protected readonly string $apiKey,
         protected readonly string $baseUrl = MailvoidrDefaults::BASE_URL,
     ) {}
 
-    protected function request(): \Illuminate\Http\Client\PendingRequest
+    protected function request(): PendingRequest
     {
         if ($this->apiKey === '') {
             throw new MailvoidrException($this->missingKeyMessage(), 0);
@@ -21,7 +25,68 @@ abstract class AbstractMailvoidrClient
 
         return Http::timeout(MailvoidrDefaults::TIMEOUT)
             ->acceptJson()
+            ->asJson()
+            ->withoutRedirecting()
+            ->withUserAgent('mailvoidr-laravel/'.MailvoidrDefaults::VERSION)
             ->withToken($this->apiKey);
+    }
+
+    /**
+     * Reads and sends with an idempotency key are retried after a network error,
+     * 429 or 5xx. Nothing else is, so an email is never sent twice.
+     *
+     * @param  array<string, mixed>  $data  Query for GET, otherwise the JSON body.
+     * @return array<string, mixed>
+     */
+    protected function call(string $method, string $path, array $data = [], ?string $idempotencyKey = null): array
+    {
+        $hasKey = $idempotencyKey !== null && $idempotencyKey !== '';
+        $attempts = $method === 'GET' || $hasKey ? 1 + MailvoidrDefaults::MAX_RETRIES : 1;
+
+        for ($attempt = 1; ; $attempt++) {
+            $request = $this->request();
+
+            if ($hasKey) {
+                $request->withHeaders(['Idempotency-Key' => $idempotencyKey]);
+            }
+
+            try {
+                $response = $request->send($method, $this->url($path), $data === [] ? [] : [
+                    $method === 'GET' ? 'query' : 'json' => $data,
+                ]);
+            } catch (ConnectionException $exception) {
+                if ($attempt < $attempts) {
+                    Sleep::for($this->delay($attempt))->milliseconds();
+
+                    continue;
+                }
+
+                throw new MailvoidrException('Could not reach Mailvoidr: '.$exception->getMessage(), 0, [], $exception);
+            }
+
+            if ($attempt < $attempts && ($response->status() === 429 || $response->serverError())) {
+                Sleep::for($this->delay($attempt, $response))->milliseconds();
+
+                continue;
+            }
+
+            $body = $response->json();
+
+            if ($response->successful() && is_array($body)) {
+                return $body;
+            }
+
+            throw $this->exceptionFromResponse($response->status(), is_array($body) ? $body : null);
+        }
+    }
+
+    private function delay(int $attempt, ?Response $response = null): int
+    {
+        $retryAfter = (string) $response?->header('Retry-After');
+
+        return ctype_digit($retryAfter)
+            ? min((int) $retryAfter, 30) * 1000
+            : 500 * 2 ** ($attempt - 1) + random_int(0, 250);
     }
 
     protected function url(string $path): string
@@ -34,10 +99,14 @@ abstract class AbstractMailvoidrClient
      */
     protected function exceptionFromResponse(int $status, ?array $body): MailvoidrException
     {
-        $message = is_array($body) ? (string) ($body['error'] ?? 'Mailvoidr API request failed.') : 'Mailvoidr API request failed.';
         $errors = is_array($body['errors'] ?? null) ? $body['errors'] : [];
+        $message = $body['error'] ?? $body['message'] ?? null;
 
-        return new MailvoidrException($message, $status, $errors);
+        return new MailvoidrException(
+            is_string($message) && $message !== '' ? $message : "Mailvoidr API request failed (HTTP {$status}).",
+            $status,
+            $errors,
+        );
     }
 
     abstract protected function missingKeyMessage(): string;

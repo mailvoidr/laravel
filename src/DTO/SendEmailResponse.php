@@ -9,8 +9,8 @@ final readonly class SendEmailResponse
      */
     public function __construct(
         public bool $success,
-        public int $id,
-        public string $messageId,
+        public string $id,
+        public ?string $messageId,
         public string $status,
         public ?array $emailUsage = null,
     ) {}
@@ -22,8 +22,8 @@ final readonly class SendEmailResponse
     {
         return new self(
             success: (bool) ($data['success'] ?? true),
-            id: (int) $data['id'],
-            messageId: (string) $data['message_id'],
+            id: (string) $data['id'],
+            messageId: isset($data['message_id']) ? (string) $data['message_id'] : null,
             status: (string) $data['status'],
             emailUsage: isset($data['email_usage']) ? (array) $data['email_usage'] : null,
         );

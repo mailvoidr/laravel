@@ -25,53 +25,97 @@ class MailvoidrClient extends AbstractMailvoidrClient
     /**
      * Send or capture an email, depending on the API key prefix.
      *
-     * Live keys (`mvdr_live_...`) queue delivery. Test keys (`mvdr_test_...`)
+     * Live keys (`mailvoidr_live_...`) queue delivery. Test keys (`mailvoidr_test_...`)
      * capture to the workspace sandbox inbox.
      *
      * @param  array{
      *     from?: string,
      *     from_name?: string|null,
-     *     to: list<string>,
-     *     subject: string,
+     *     to: string|list<string>,
+     *     subject?: string|null,
      *     html?: string|null,
      *     text?: string|null,
-     *     cc?: list<string>,
-     *     bcc?: list<string>,
+     *     cc?: string|list<string>,
+     *     bcc?: string|list<string>,
      *     reply_to?: string|null,
+     *     template_id?: string|null,
+     *     template_version_id?: string|null,
+     *     variables?: array<string, mixed>,
      *     track_opens?: bool,
      *     track_clicks?: bool
      * }  $payload
+     * @param  string|null  $idempotencyKey  A retry with the same key returns the first result
+     *                                       for 24 hours and doesn't send again.
      */
-    public function send(array $payload): SendEmailResponse|SandboxSendResponse
+    public function send(array $payload, ?string $idempotencyKey = null): SendEmailResponse|SandboxSendResponse
     {
-        if ($this->isLive()) {
-            return $this->sendLive($payload);
+        if (! $this->isLive() && ! $this->isSandbox()) {
+            throw $this->invalidKeyException();
         }
 
-        if ($this->isSandbox()) {
-            return $this->sendSandbox($payload);
+        $payload['from'] ??= (string) config('mailvoidr.from_address', MailvoidrDefaults::FROM);
+
+        if (! array_key_exists('from_name', $payload) && filled(config('mailvoidr.from_name'))) {
+            $payload['from_name'] = (string) config('mailvoidr.from_name');
         }
 
-        throw $this->invalidKeyException();
+        // The API delivers or captures depending on the key.
+        $body = $this->call('POST', 'mail/send', $payload, $idempotencyKey);
+
+        return $this->isSandbox() ? SandboxSendResponse::fromArray($body) : SendEmailResponse::fromArray($body);
     }
 
-    public function getSend(int|string $id): EmailSend
+    public function getSend(string $id): EmailSend
     {
         $this->requireLiveKey();
 
-        $response = $this->request()->get($this->url("mail/sends/{$id}"));
+        return EmailSend::fromArray($this->call('GET', 'mail/sends/'.rawurlencode($id)));
+    }
 
-        if ($response->successful()) {
-            return EmailSend::fromArray($response->json());
-        }
+    /**
+     * Double opt-in is on unless you turn it off. Needs a live key with the audiences scope.
+     *
+     * @param  array{name: string, description?: string|null, double_opt_in?: bool, from_name?: string|null, from_email?: string|null}  $audience
+     * @return array<string, mixed>
+     */
+    public function createAudience(array $audience): array
+    {
+        $this->requireLiveKey();
 
-        throw $this->exceptionFromResponse($response->status(), $response->json());
+        return $this->call('POST', 'mail/audiences', $audience)['audience'];
+    }
+
+    /**
+     * With double opt-in the person gets a confirmation email and stays "pending" until they confirm.
+     *
+     * @param  array{email: string, first_name?: string|null, last_name?: string|null, fields?: array<string, mixed>, tags?: list<string>, consent_attested?: bool, consent_text?: string|null}  $subscriber
+     * @return array<string, mixed>
+     */
+    public function addSubscriber(string $audienceId, array $subscriber): array
+    {
+        $this->requireLiveKey();
+
+        return $this->call('POST', 'mail/audiences/'.rawurlencode($audienceId).'/subscribers', $subscriber)['subscriber'];
+    }
+
+    /**
+     * Save a draft campaign. You send it from the Mailvoidr dashboard.
+     *
+     * @param  array<string, mixed>  $campaign  `name`, `audience_id`, `from`, `subject`, `html` ...
+     * @return array<string, mixed>
+     */
+    public function createCampaign(array $campaign): array
+    {
+        $this->requireLiveKey();
+
+        return $this->call('POST', 'mail/campaigns', $campaign)['campaign'];
     }
 
     /**
      * @param  array{
      *     search?: string|null,
      *     unread?: bool,
+     *     read?: bool,
      *     cursor?: string|null
      * }  $query
      */
@@ -79,81 +123,44 @@ class MailvoidrClient extends AbstractMailvoidrClient
     {
         $this->requireSandboxKey();
 
-        $response = $this->request()->get($this->url('sandbox/messages'), array_filter([
+        return SandboxMessageList::fromArray($this->call('GET', 'sandbox/messages', array_filter([
             'search' => $query['search'] ?? null,
             'unread' => ($query['unread'] ?? false) ? 1 : null,
+            'read' => ($query['read'] ?? false) ? 1 : null,
             'cursor' => $query['cursor'] ?? null,
-        ], fn ($value) => $value !== null && $value !== ''));
-
-        if ($response->successful()) {
-            return SandboxMessageList::fromArray($response->json());
-        }
-
-        throw $this->exceptionFromResponse($response->status(), $response->json());
+        ], fn ($value) => $value !== null && $value !== '')));
     }
 
+    /** One captured message. Marks it as read. */
     public function message(string $id): SandboxMessage
     {
         $this->requireSandboxKey();
 
-        $response = $this->request()->get($this->url("sandbox/messages/{$id}"));
-
-        if ($response->successful()) {
-            $body = $response->json();
-
-            return SandboxMessage::fromArray(is_array($body['message'] ?? null) ? $body['message'] : $body);
-        }
-
-        throw $this->exceptionFromResponse($response->status(), $response->json());
+        return SandboxMessage::fromArray($this->call('GET', 'sandbox/messages/'.rawurlencode($id))['message']);
     }
 
+    /** The full MIME source of a captured message. */
     public function messageRaw(string $id): string
     {
         $this->requireSandboxKey();
 
-        $response = $this->request()->get($this->url("sandbox/messages/{$id}/raw"));
-
-        if ($response->successful()) {
-            return (string) ($response->json('raw') ?? '');
-        }
-
-        throw $this->exceptionFromResponse($response->status(), $response->json());
+        return (string) $this->call('GET', 'sandbox/messages/'.rawurlencode($id).'/raw')['raw'];
     }
 
-    /**
-     * @param  array<string, mixed>  $payload
-     */
-    private function sendLive(array $payload): SendEmailResponse
+    /** Mark every captured message as read. Returns how many changed. */
+    public function markAllMessagesRead(): int
     {
-        $payload['from'] ??= (string) config('mailvoidr.from_address', MailvoidrDefaults::FROM);
+        $this->requireSandboxKey();
 
-        if (! array_key_exists('from_name', $payload) && filled(config('mailvoidr.from_name'))) {
-            $payload['from_name'] = (string) config('mailvoidr.from_name');
-        }
-
-        $response = $this->request()->post($this->url('mail/send'), $payload);
-
-        if ($response->successful()) {
-            return SendEmailResponse::fromArray($response->json());
-        }
-
-        throw $this->exceptionFromResponse($response->status(), $response->json());
+        return (int) $this->call('POST', 'sandbox/messages/mark-all-read')['count'];
     }
 
-    /**
-     * @param  array<string, mixed>  $payload
-     */
-    private function sendSandbox(array $payload): SandboxSendResponse
+    /** Delete every captured message. Returns how many were deleted. */
+    public function clearMessages(): int
     {
-        $payload['from'] ??= (string) config('mailvoidr.from_address', MailvoidrDefaults::FROM);
+        $this->requireSandboxKey();
 
-        $response = $this->request()->post($this->url('sandbox/send'), $payload);
-
-        if ($response->successful()) {
-            return SandboxSendResponse::fromArray($response->json());
-        }
-
-        throw $this->exceptionFromResponse($response->status(), $response->json());
+        return (int) $this->call('DELETE', 'sandbox/messages')['count'];
     }
 
     private function requireLiveKey(): void
@@ -164,8 +171,8 @@ class MailvoidrClient extends AbstractMailvoidrClient
 
         throw new MailvoidrException(
             $this->isSandbox()
-                ? 'This operation requires a live API key (mvdr_live_...).'
-                : 'MAILVOIDR_API_KEY must start with mvdr_live_ or mvdr_test_.',
+                ? 'This operation requires a live API key (mailvoidr_live_...).'
+                : 'MAILVOIDR_API_KEY must start with mailvoidr_live_ or mailvoidr_test_.',
             0,
         );
     }
@@ -178,15 +185,15 @@ class MailvoidrClient extends AbstractMailvoidrClient
 
         throw new MailvoidrException(
             $this->isLive()
-                ? 'This operation requires a test API key (mvdr_test_...).'
-                : 'MAILVOIDR_API_KEY must start with mvdr_live_ or mvdr_test_.',
+                ? 'This operation requires a test API key (mailvoidr_test_...).'
+                : 'MAILVOIDR_API_KEY must start with mailvoidr_live_ or mailvoidr_test_.',
             0,
         );
     }
 
     private function invalidKeyException(): MailvoidrException
     {
-        return new MailvoidrException('MAILVOIDR_API_KEY must start with mvdr_live_ or mvdr_test_.', 0);
+        return new MailvoidrException('MAILVOIDR_API_KEY must start with mailvoidr_live_ or mailvoidr_test_.', 0);
     }
 
     protected function missingKeyMessage(): string

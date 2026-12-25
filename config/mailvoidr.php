@@ -8,8 +8,8 @@ return [
     | API key
     |--------------------------------------------------------------------------
     |
-    | Live keys (`mvdr_live_...`) send mail for real delivery. Test keys
-    | (`mvdr_test_...`) capture mail to your workspace sandbox inbox.
+    | Live keys (`mailvoidr_live_...`) send mail for real delivery. Test keys
+    | (`mailvoidr_test_...`) capture mail to your workspace sandbox inbox.
     | The SDK routes requests automatically based on the key prefix.
     |
     */

@@ -6,11 +6,12 @@ final readonly class EmailSend
 {
     /**
      * @param  list<string>  $to
+     * @param  list<array<string, mixed>>  $recipients  Delivery state per recipient.
      */
     public function __construct(
         public bool $success,
-        public int $id,
-        public string $messageId,
+        public string $id,
+        public ?string $messageId,
         public string $status,
         public ?string $from,
         public array $to,
@@ -19,6 +20,7 @@ final readonly class EmailSend
         public ?string $queuedAt,
         public ?string $sentAt,
         public ?string $bouncedAt,
+        public array $recipients = [],
     ) {}
 
     /**
@@ -28,8 +30,8 @@ final readonly class EmailSend
     {
         return new self(
             success: (bool) ($data['success'] ?? true),
-            id: (int) $data['id'],
-            messageId: (string) $data['message_id'],
+            id: (string) $data['id'],
+            messageId: isset($data['message_id']) ? (string) $data['message_id'] : null,
             status: (string) $data['status'],
             from: isset($data['from']) ? (string) $data['from'] : null,
             to: array_values(array_map('strval', (array) ($data['to'] ?? []))),
@@ -38,6 +40,7 @@ final readonly class EmailSend
             queuedAt: isset($data['queued_at']) ? (string) $data['queued_at'] : null,
             sentAt: isset($data['sent_at']) ? (string) $data['sent_at'] : null,
             bouncedAt: isset($data['bounced_at']) ? (string) $data['bounced_at'] : null,
+            recipients: array_values((array) ($data['recipients'] ?? [])),
         );
     }
 }

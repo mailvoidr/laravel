@@ -2,6 +2,7 @@
 
 namespace Mailvoidr\Laravel\Transport;
 
+use Illuminate\Support\Facades\Log;
 use Mailvoidr\Laravel\Client\MailvoidrClient;
 use Mailvoidr\Laravel\Exceptions\MailvoidrException;
 use Symfony\Component\Mailer\Envelope;
@@ -71,6 +72,13 @@ class MailvoidrTransport extends AbstractTransport
         if ($email->getHtmlBody() !== null) {
             $payload['track_opens'] = true;
             $payload['track_clicks'] = true;
+        }
+
+        if ($email->getAttachments() !== []) {
+            Log::warning('Mailvoidr does not support attachments yet: the email was sent without them.', [
+                'subject' => $email->getSubject(),
+                'attachments' => count($email->getAttachments()),
+            ]);
         }
 
         try {
