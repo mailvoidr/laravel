@@ -76,6 +76,27 @@ $raw = Mailvoidr::messageRaw($response->id);
 Mailvoidr::clearMessages();
 ```
 
+### Send many emails at once
+
+`sendBatch` sends up to 100 separate emails in one request. Each email is checked on its own, so one bad email doesn't stop the rest:
+
+```php
+$batch = Mailvoidr::sendBatch([
+    ['to' => 'riya@example.com', 'subject' => 'Hi Riya', 'text' => 'Hello'],
+    ['to' => 'sam@example.com', 'subject' => 'Hi Sam', 'text' => 'Hello'],
+], idempotencyKey: 'welcome-batch-1'); // the key is optional
+
+foreach ($batch->results as $result) {
+    echo $result->index, ' ', $result->success ? $result->id : $result->error, PHP_EOL;
+}
+```
+
+Results come back in the order you sent the emails. If no email was accepted, it throws a `MailvoidrException` with the results in `$e->results`.
+
+A timeout or a lost connection also throws a `MailvoidrException`, and then some emails may already be on their way. Use an idempotency key, and send the same batch again with the same key: emails that went out are not sent twice.
+
+A batch can take up to 120 seconds, but Laravel stops a queued job after 60 by default and may then run it again. In a queued job, always pass an idempotency key, set the job's `$timeout` to at least 150, and keep the queue's `retry_after` higher than that.
+
 Attachments are not supported yet: an email with attachments is sent without them, and a warning is logged.
 
 Inject the client:
@@ -125,7 +146,7 @@ Or send via Laravel Mail and inspect the sandbox inbox the same way.
 
 `MailvoidrException` is thrown on `402` (plan limit), `403` (wrong key type or missing scope), `422` (validation), and other non-success responses. Mail transports wrap these as `TransportException`.
 
-Live-only methods (`getSend`) require a live key. Sandbox methods (`messages`, `message`, `messageRaw`) require a test key. `send()` works with either prefix.
+Live-only methods (`getSend`) require a live key. Sandbox methods (`messages`, `message`, `messageRaw`) require a test key. `send()` and `sendBatch()` work with either prefix.
 
 ## Upgrading to 0.2
 

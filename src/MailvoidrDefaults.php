@@ -12,9 +12,12 @@ final class MailvoidrDefaults
 
     public const TIMEOUT = 30;
 
+    /** A full batch takes longer than a single request. */
+    public const BATCH_TIMEOUT = 120;
+
     public const MAX_RETRIES = 2;
 
-    public const VERSION = '0.2.0';
+    public const VERSION = '0.3.0';
 
     /** Keys made before the rename start with `mvdr_` and keep working. */
     private const LIVE_KEY_PREFIXES = ['mailvoidr_live_', 'mvdr_live_'];

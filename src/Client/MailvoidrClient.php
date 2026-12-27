@@ -6,6 +6,7 @@ use Mailvoidr\Laravel\DTO\EmailSend;
 use Mailvoidr\Laravel\DTO\SandboxMessage;
 use Mailvoidr\Laravel\DTO\SandboxMessageList;
 use Mailvoidr\Laravel\DTO\SandboxSendResponse;
+use Mailvoidr\Laravel\DTO\SendBatchResponse;
 use Mailvoidr\Laravel\DTO\SendEmailResponse;
 use Mailvoidr\Laravel\Exceptions\MailvoidrException;
 use Mailvoidr\Laravel\MailvoidrDefaults;
@@ -49,20 +50,39 @@ class MailvoidrClient extends AbstractMailvoidrClient
      */
     public function send(array $payload, ?string $idempotencyKey = null): SendEmailResponse|SandboxSendResponse
     {
-        if (! $this->isLive() && ! $this->isSandbox()) {
-            throw $this->invalidKeyException();
-        }
-
-        $payload['from'] ??= (string) config('mailvoidr.from_address', MailvoidrDefaults::FROM);
-
-        if (! array_key_exists('from_name', $payload) && filled(config('mailvoidr.from_name'))) {
-            $payload['from_name'] = (string) config('mailvoidr.from_name');
-        }
+        $this->requireKnownKey();
 
         // The API delivers or captures depending on the key.
-        $body = $this->call('POST', 'mail/send', $payload, $idempotencyKey);
+        $body = $this->call('POST', 'mail/send', $this->withSender($payload), $idempotencyKey);
 
         return $this->isSandbox() ? SandboxSendResponse::fromArray($body) : SendEmailResponse::fromArray($body);
+    }
+
+    /**
+     * Send up to 100 separate emails in one request. Each one is checked on its own, so
+     * some can be accepted while others are refused: look at `results`, which is in the
+     * same order as `$emails`. If no email was accepted, it throws with the reasons in the
+     * exception's `results`. After a timeout or lost connection some may have gone out:
+     * repeat the batch with the same idempotency key.
+     *
+     * @param  array<array<string, mixed>>  $emails  Each one takes the same fields as `send()`.
+     * @param  string|null  $idempotencyKey  A retry with the same key within 24 hours doesn't
+     *                                       send the emails that already went out again.
+     */
+    public function sendBatch(array $emails, ?string $idempotencyKey = null): SendBatchResponse
+    {
+        $this->requireKnownKey();
+
+        // Filtering a list leaves gaps in its keys, and the API only takes a plain list.
+        $emails = array_map($this->withSender(...), array_values($emails));
+
+        return SendBatchResponse::fromArray($this->call(
+            'POST',
+            'mail/send/batch',
+            ['emails' => $emails],
+            $idempotencyKey,
+            MailvoidrDefaults::BATCH_TIMEOUT,
+        ));
     }
 
     public function getSend(string $id): EmailSend
@@ -163,6 +183,23 @@ class MailvoidrClient extends AbstractMailvoidrClient
         return (int) $this->call('DELETE', 'sandbox/messages')['count'];
     }
 
+    /**
+     * Fills in the sender from the config when the email doesn't have one.
+     *
+     * @param  array<string, mixed>  $email
+     * @return array<string, mixed>
+     */
+    private function withSender(array $email): array
+    {
+        $email['from'] ??= (string) config('mailvoidr.from_address', MailvoidrDefaults::FROM);
+
+        if (! array_key_exists('from_name', $email) && filled(config('mailvoidr.from_name'))) {
+            $email['from_name'] = (string) config('mailvoidr.from_name');
+        }
+
+        return $email;
+    }
+
     private function requireLiveKey(): void
     {
         if ($this->isLive()) {
@@ -191,9 +228,11 @@ class MailvoidrClient extends AbstractMailvoidrClient
         );
     }
 
-    private function invalidKeyException(): MailvoidrException
+    private function requireKnownKey(): void
     {
-        return new MailvoidrException('MAILVOIDR_API_KEY must start with mailvoidr_live_ or mailvoidr_test_.', 0);
+        if (! $this->isLive() && ! $this->isSandbox()) {
+            throw new MailvoidrException('MAILVOIDR_API_KEY must start with mailvoidr_live_ or mailvoidr_test_.', 0);
+        }
     }
 
     protected function missingKeyMessage(): string

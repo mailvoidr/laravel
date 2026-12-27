@@ -113,6 +113,49 @@ class MailvoidrTest extends TestCase
         Http::assertSentCount(7);
     }
 
+    public function test_sends_a_batch(): void
+    {
+        Http::fakeSequence()->pushStatus(409)->push([
+            'success' => false, 'accepted' => 1, 'rejected' => 1,
+            'results' => [
+                ['index' => 0, 'success' => true, 'id' => self::ID, 'message_id' => null, 'status' => 'queued'],
+                ['index' => 1, 'success' => false, 'status_code' => 422, 'error' => 'Bad.', 'errors' => ['from' => ['Bad.']]],
+            ],
+            'email_usage' => ['used' => 3, 'limit' => null, 'remaining' => null],
+        ], 202);
+
+        $bad = ['from' => 'bad', 'from_name' => null] + self::EMAIL;
+        $batch = Mailvoidr::sendBatch([2 => self::EMAIL, 5 => $bad], 'b1');
+
+        $this->assertSame([false, 1, 1, 3], [$batch->success, $batch->accepted, $batch->rejected, $batch->emailUsage['used']]);
+        $this->assertSame([self::ID, 'queued', null], [$batch->results[0]->id, $batch->results[0]->status, $batch->results[0]->error]);
+        $refused = $batch->results[1];
+        $this->assertSame([1, false, 422, 'Bad.', ['from' => ['Bad.']]], [
+            $refused->index, $refused->success, $refused->statusCode, $refused->error, $refused->errors,
+        ]);
+
+        Http::assertSentCount(2);
+        $this->assertStringEndsWith('/mail/send/batch', $this->sent(1)->url());
+        $this->assertTrue($this->sent(1)->hasHeader('Idempotency-Key', 'b1'));
+        $this->assertEquals(
+            ['emails' => [self::EMAIL + ['from' => 'hello@acme.com', 'from_name' => 'Acme'], $bad]],
+            $this->sent(1)->data(),
+        );
+    }
+
+    public function test_explains_a_refused_batch(): void
+    {
+        Http::fakeSequence()->push(['success' => false, 'accepted' => 0, 'rejected' => 1, 'results' => [
+            ['index' => 0, 'success' => false, 'status_code' => 402, 'error' => 'Plan limit reached.'],
+        ]], 402)->pushStatus(503);
+
+        $e = $this->failure(fn () => Mailvoidr::sendBatch([self::EMAIL]));
+        $this->assertSame([402, 'Plan limit reached.', 402], [$e->statusCode, $e->getMessage(), $e->results[0]->statusCode]);
+
+        $this->assertSame(503, $this->failure(fn () => Mailvoidr::sendBatch([self::EMAIL], ' '))->statusCode);
+        Http::assertSentCount(2);
+    }
+
     public function test_explains_errors(): void
     {
         Http::fakeSequence()
