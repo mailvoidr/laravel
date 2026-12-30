@@ -49,6 +49,23 @@ return $this->from('hello@mail.yourdomain.com', 'Acme')
     ->view('emails.welcome');
 ```
 
+### Attachments
+
+Attachments and embedded images work as usual, with `attachments()`, `attach()`, `attachData()` and `$message->embed()`:
+
+```php
+public function attachments(): array
+{
+    return [Attachment::fromStorage("invoices/{$this->invoice->id}.pdf")];
+}
+```
+
+Files can be up to 10 MB in total per email, or per batch. An email over the limit is not sent, and a `TransportException` is thrown.
+
+### Queued mail
+
+When Laravel retries a queued job within 24 hours, an email that already went out is not sent again, even if an attached PDF is made again. If the text or HTML changes on each attempt (a fresh signed link or the current time, for example), the retry counts as a new email.
+
 ## Direct API
 
 ```php
@@ -65,6 +82,14 @@ Mailvoidr::send($payload, idempotencyKey: "welcome-{$user->id}");
 
 // Send a saved template
 Mailvoidr::send(['to' => 'riya@example.com', 'template_id' => '...', 'variables' => ['name' => 'Riya']]);
+
+// Attach a file, as base64
+Mailvoidr::send([
+    'to' => 'riya@example.com',
+    'subject' => 'Your invoice',
+    'text' => 'Your invoice is attached.',
+    'attachments' => [['filename' => 'invoice.pdf', 'content' => base64_encode($pdf)]],
+]);
 
 // Live key — fetch delivery status
 $send = Mailvoidr::getSend($response->id); // $send->status, $send->recipients
@@ -96,8 +121,6 @@ Results come back in the order you sent the emails. If no email was accepted, it
 A timeout or a lost connection also throws a `MailvoidrException`, and then some emails may already be on their way. Use an idempotency key, and send the same batch again with the same key: emails that went out are not sent twice.
 
 A batch can take up to 120 seconds, but Laravel stops a queued job after 60 by default and may then run it again. In a queued job, always pass an idempotency key, set the job's `$timeout` to at least 150, and keep the queue's `retry_after` higher than that.
-
-Attachments are not supported yet: an email with attachments is sent without them, and a warning is logged.
 
 Inject the client:
 
@@ -147,6 +170,11 @@ Or send via Laravel Mail and inspect the sandbox inbox the same way.
 `MailvoidrException` is thrown on `402` (plan limit), `403` (wrong key type or missing scope), `422` (validation), and other non-success responses. Mail transports wrap these as `TransportException`.
 
 Live-only methods (`getSend`) require a live key. Sandbox methods (`messages`, `message`, `messageRaw`) require a test key. `send()` and `sendBatch()` work with either prefix.
+
+## Upgrading to 0.4
+
+- Attachments and embedded images are now sent. Before, the email went out without them.
+- Retries of a queued job no longer send the same email twice.
 
 ## Upgrading to 0.2
 

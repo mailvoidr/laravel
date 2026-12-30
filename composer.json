@@ -8,6 +8,7 @@
         "guzzlehttp/guzzle": "^7.2",
         "illuminate/http": "^10.10|^11.0|^12.0|^13.0",
         "illuminate/mail": "^10.10|^11.0|^12.0|^13.0",
+        "illuminate/queue": "^10.10|^11.0|^12.0|^13.0",
         "illuminate/support": "^10.10|^11.0|^12.0|^13.0"
     },
     "autoload": {

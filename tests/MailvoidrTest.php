@@ -2,9 +2,13 @@
 
 namespace Mailvoidr\Laravel\Tests;
 
+use Illuminate\Contracts\Queue\Job;
 use Illuminate\Http\Client\Request;
+use Illuminate\Queue\Events\JobExceptionOccurred;
+use Illuminate\Queue\Events\JobProcessed;
+use Illuminate\Queue\Events\JobProcessing;
+use Illuminate\Queue\Jobs\SyncJob;
 use Illuminate\Support\Facades\Http;
-use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Sleep;
 use Mailvoidr\Laravel\Client\MailvoidrClient;
@@ -15,6 +19,7 @@ use Mailvoidr\Laravel\Facades\Mailvoidr;
 use Mailvoidr\Laravel\MailvoidrServiceProvider;
 use Orchestra\Testbench\TestCase;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Symfony\Component\Mailer\Exception\TransportException;
 
 class MailvoidrTest extends TestCase
 {
@@ -214,11 +219,10 @@ class MailvoidrTest extends TestCase
     public function test_laravel_mail(): void
     {
         Http::fake(['*' => Http::response($this->queued(), 202)]);
-        Log::shouldReceive('warning')->once();
 
         $sent = Mail::html('<p>Hi</p>', fn ($m) => $m->from('app@acme.com', 'App')
             ->to('to@x.com')->cc('cc@x.com')->bcc('bcc@x.com')->replyTo('r@x.com')
-            ->subject('Welcome')->attachData('x', 'x.txt'));
+            ->subject('Welcome'));
 
         $data = $this->sent()->data();
         $this->assertSame([['to@x.com'], ['cc@x.com'], ['bcc@x.com']], [$data['to'], $data['cc'], $data['bcc']]);
@@ -226,5 +230,96 @@ class MailvoidrTest extends TestCase
             $data['from'], $data['from_name'], $data['reply_to'], $data['subject'], $data['html'],
         ]);
         $this->assertSame(self::ID, $sent->getOriginalMessage()->getHeaders()->get('X-Mailvoidr-Send-ID')->getBodyAsString());
+    }
+
+    public function test_sends_attachments_and_embedded_images(): void
+    {
+        Http::fake(['*' => Http::response($this->queued(), 202)]);
+
+        Mail::send([], [], function ($m) {
+            $cid = $m->to('to@x.com')->subject('Invoice')->embedData('png', 'logo.png', 'image/png');
+            $m->html("<img src=\"{$cid}\"><img src=\"cid:sign.png\">")
+                ->attachData("\x00\xFF", 'invoice.pdf', ['mime' => 'application/pdf'])
+                ->attachData('sign', 'sign.png', ['mime' => 'image/png'])
+                ->attachData('ics', 'meet.ics', ['mime' => 'text/calendar; method=REQUEST']);
+        });
+
+        $data = $this->sent()->data();
+        $this->assertSame('<img src="cid:file-0@mailvoidr"><img src="cid:file-2@mailvoidr">', $data['html']);
+        $this->assertSame([
+            ['filename' => 'logo.png', 'content' => base64_encode('png'), 'content_type' => 'image/png', 'content_id' => 'file-0@mailvoidr'],
+            ['filename' => 'invoice.pdf', 'content' => 'AP8=', 'content_type' => 'application/pdf'],
+            ['filename' => 'sign.png', 'content' => base64_encode('sign'), 'content_type' => 'image/png', 'content_id' => 'file-2@mailvoidr'],
+            ['filename' => 'meet.ics', 'content' => base64_encode('ics'), 'content_type' => 'text/calendar; method=REQUEST'],
+        ], $data['attachments']);
+    }
+
+    public function test_an_email_whose_files_are_refused_is_an_error(): void
+    {
+        Http::fake(['*' => Http::response(['message' => 'The attachments are too large.'], 422)]);
+
+        $this->expectException(TransportException::class);
+        $this->expectExceptionMessage('too large');
+        Mail::raw('Hi', fn ($m) => $m->to('to@x.com')->subject('Invoice')->attachData('x', 'invoice.pdf'));
+    }
+
+    public function test_a_retried_job_does_not_send_a_remade_pdf_again(): void
+    {
+        Http::fakeSequence()->push($this->queued(), 202)
+            ->push(['success' => false, 'error' => 'This Idempotency-Key was already used with a different request.'], 422);
+        $job = $this->job('job-1');
+
+        foreach (['pdf made at 10:00', 'pdf made at 10:01'] as $pdf) {
+            event(new JobProcessing('redis', $job));
+            Mail::raw('Hi', fn ($m) => $m->to('to@x.com')->subject('Invoice')->attachData($pdf, 'invoice.pdf'));
+            event(new JobExceptionOccurred('redis', $job, new \RuntimeException));
+        }
+
+        $this->assertSame($this->sent(0)->header('Idempotency-Key'), $this->sent(1)->header('Idempotency-Key'));
+    }
+
+    public function test_a_retried_job_reuses_its_idempotency_keys(): void
+    {
+        Http::fake(['*' => Http::response($this->queued(), 202)]);
+        $send = fn (string $text) => Mail::raw($text, fn ($m) => $m->to('to@x.com')->subject('Hi'));
+        $job = $this->job('job-1');
+
+        // First attempt: two different emails, then the first one again on purpose.
+        event(new JobProcessing('redis', $job));
+        $send('one');
+        $send('two');
+        $send('one');
+        event(new JobExceptionOccurred('redis', $job, new \RuntimeException));
+
+        // The retry skips the first email. A sync job inside it changes nothing.
+        event(new JobProcessing('redis', $job));
+        $sync = new SyncJob($this->app, '{"uuid":"inner"}', 'sync', 'default');
+        event(new JobProcessing('sync', $sync));
+        $send('two');
+        event(new JobProcessed('sync', $sync));
+        $send('one');
+        event(new JobProcessed('redis', $job));
+
+        event(new JobProcessing('redis', $this->job('job-2')));
+        $send('one');
+        event(new JobProcessed('redis', $this->job('job-2')));
+
+        $send('one');
+
+        $keys = array_map(fn ($i) => $this->sent($i)->header('Idempotency-Key')[0] ?? null, range(0, 6));
+        $this->assertCount(3, array_unique(array_slice($keys, 0, 3)));
+        $this->assertSame([$keys[1], $keys[0]], [$keys[3], $keys[4]]);
+        $this->assertStringStartsWith('laravel-job-1-', $keys[0]);
+        $this->assertLessThanOrEqual(255, strlen($keys[0]));
+        $this->assertStringStartsWith('laravel-job-2-', $keys[5]);
+        $this->assertNull($keys[6]);
+    }
+
+    private function job(string $uuid): Job
+    {
+        $job = $this->createStub(Job::class);
+        $job->method('uuid')->willReturn($uuid);
+
+        return $job;
     }
 }

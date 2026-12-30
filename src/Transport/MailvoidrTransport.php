@@ -2,7 +2,6 @@
 
 namespace Mailvoidr\Laravel\Transport;
 
-use Illuminate\Support\Facades\Log;
 use Mailvoidr\Laravel\Client\MailvoidrClient;
 use Mailvoidr\Laravel\Exceptions\MailvoidrException;
 use Symfony\Component\Mailer\Envelope;
@@ -17,6 +16,7 @@ class MailvoidrTransport extends AbstractTransport
 {
     public function __construct(
         private readonly MailvoidrClient $client,
+        private readonly QueuedJobTracker $jobs = new QueuedJobTracker,
     ) {
         parent::__construct();
     }
@@ -74,20 +74,70 @@ class MailvoidrTransport extends AbstractTransport
             $payload['track_clicks'] = true;
         }
 
-        if ($email->getAttachments() !== []) {
-            Log::warning('Mailvoidr does not support attachments yet: the email was sent without them.', [
-                'subject' => $email->getSubject(),
-                'attachments' => count($email->getAttachments()),
-            ]);
-        }
+        $payload = $this->withAttachments($payload, $email);
+        $idempotencyKey = $this->jobs->idempotencyKey($payload);
 
         try {
-            $result = $this->client->send($payload);
+            $result = $this->client->send($payload, $idempotencyKey);
         } catch (MailvoidrException $exception) {
+            if ($idempotencyKey !== null && $this->alreadySent($exception)) {
+                return;
+            }
+
             throw new TransportException($exception->getMessage(), $exception->statusCode, $exception);
         }
 
         $email->getHeaders()->addHeader('X-Mailvoidr-Send-ID', (string) $result->id);
+    }
+
+    /**
+     * An earlier attempt of the same job sent this email. Only its files differ: a PDF made
+     * again is rarely the same byte for byte.
+     */
+    private function alreadySent(MailvoidrException $exception): bool
+    {
+        return $exception->statusCode === 422
+            && str_contains($exception->getMessage(), 'Idempotency-Key was already used');
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     * @return array<string, mixed>
+     */
+    private function withAttachments(array $payload, Email $email): array
+    {
+        $contentIds = [];
+
+        foreach ($email->getAttachments() as $index => $part) {
+            $filename = $part->getPreparedHeaders()->getHeaderParameter('Content-Disposition', 'filename');
+            $attachment = [
+                'filename' => $filename ?? 'attachment',
+                'content' => base64_encode($part->getBody()),
+                'content_type' => $part->getMediaType().'/'.$part->getMediaSubtype(),
+            ];
+
+            // The HTML shows a picture by its name or by its content id. Laravel's content ids
+            // are random, so a fixed one is used: a retried job must send the same HTML.
+            $references = array_filter([
+                $filename !== null ? "cid:{$filename}" : null,
+                $part->hasContentId() ? 'cid:'.$part->getContentId() : null,
+            ], fn (?string $reference) => $reference !== null
+                && ! isset($contentIds[$reference])
+                && str_contains((string) ($payload['html'] ?? ''), $reference));
+
+            if ($references !== []) {
+                $attachment['content_id'] = "file-{$index}@mailvoidr";
+                $contentIds += array_fill_keys($references, "cid:{$attachment['content_id']}");
+            }
+
+            $payload['attachments'][] = $attachment;
+        }
+
+        if ($contentIds !== []) {
+            $payload['html'] = strtr($payload['html'], $contentIds);
+        }
+
+        return $payload;
     }
 
     /**
