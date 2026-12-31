@@ -44,6 +44,7 @@ class MailvoidrClient extends AbstractMailvoidrClient
      *     variables?: array<string, mixed>,
      *     track_opens?: bool,
      *     track_clicks?: bool,
+     *     headers?: array<string, string>,
      *     attachments?: list<array{filename: string, content: string, content_type?: string|null, content_id?: string|null}>
      * }  $payload  The `content` of an attachment is base64: `base64_encode(file_get_contents($path))`.
      * @param  string|null  $idempotencyKey  A retry with the same key returns the first result

@@ -62,9 +62,25 @@ public function attachments(): array
 
 Files can be up to 10 MB in total per email, or per batch. An email over the limit is not sent, and a `TransportException` is thrown.
 
+### Headers
+
+Headers you set on a mailable, such as `List-Unsubscribe`, `References` and `In-Reply-To`, are sent with the email, and so are tags and metadata:
+
+```php
+public function headers(): Headers
+{
+    return new Headers(
+        references: [$this->ticket->message_id],
+        text: ['List-Unsubscribe' => "<{$this->unsubscribeUrl}>", 'List-Unsubscribe-Post' => 'List-Unsubscribe=One-Click'],
+    );
+}
+```
+
+Mailvoidr sets the `Message-ID` itself, so a `messageId` of your own is not used.
+
 ### Queued mail
 
-When Laravel retries a queued job within 24 hours, an email that already went out is not sent again, even if an attached PDF is made again. If the text or HTML changes on each attempt (a fresh signed link or the current time, for example), the retry counts as a new email.
+When Laravel retries a queued job within 24 hours, an email that already went out is not sent again, even if an attached PDF or a header is made again. If the text or HTML changes on each attempt (a fresh signed link or the current time, for example), the retry counts as a new email.
 
 ## Direct API
 

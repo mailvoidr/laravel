@@ -17,7 +17,7 @@ final class MailvoidrDefaults
 
     public const MAX_RETRIES = 2;
 
-    public const VERSION = '0.4.0';
+    public const VERSION = '0.5.0';
 
     /** Keys made before the rename start with `mvdr_` and keep working. */
     private const LIVE_KEY_PREFIXES = ['mailvoidr_live_', 'mvdr_live_'];

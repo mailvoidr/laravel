@@ -39,8 +39,8 @@ class QueuedJobTracker
     }
 
     /**
-     * The content is part of the key, except the bytes of its files, which often change when
-     * they are made again. That way a job that sends several emails, or picks up where it
+     * The content is part of the key, except its headers and the bytes of its files, which often
+     * change when they are made again. That way a job that sends several emails, or picks up where it
      * left off, never has one email mistaken for another. The count keeps identical emails
      * sent on purpose by one job apart.
      *
@@ -55,6 +55,8 @@ class QueuedJobTracker
         foreach ($payload['attachments'] ?? [] as $index => $attachment) {
             unset($payload['attachments'][$index]['content']);
         }
+
+        unset($payload['headers']);
 
         $hash = hash('sha256', serialize($payload));
         $this->sends[$hash] = ($this->sends[$hash] ?? 0) + 1;

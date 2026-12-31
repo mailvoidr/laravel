@@ -10,10 +10,14 @@ use Symfony\Component\Mailer\SentMessage;
 use Symfony\Component\Mailer\Transport\AbstractTransport;
 use Symfony\Component\Mime\Address;
 use Symfony\Component\Mime\Email;
+use Symfony\Component\Mime\Header\Headers;
 use Symfony\Component\Mime\MessageConverter;
 
 class MailvoidrTransport extends AbstractTransport
 {
+    /** These have a field of their own, or Mailvoidr writes them. The API refuses them as headers. */
+    private const RESERVED_HEADERS = '/^(from|sender|to|cc|bcc|reply-to|subject|date|message-id|mime-version|return-path|received|dkim-signature|domainkey-signature|authentication-results|received-spf|x-original-to|delivered-to|content-.*|arc-.*)$/i';
+
     public function __construct(
         private readonly MailvoidrClient $client,
         private readonly QueuedJobTracker $jobs = new QueuedJobTracker,
@@ -74,6 +78,12 @@ class MailvoidrTransport extends AbstractTransport
             $payload['track_clicks'] = true;
         }
 
+        $headers = $this->customHeaders($email->getHeaders());
+
+        if ($headers !== []) {
+            $payload['headers'] = $headers;
+        }
+
         $payload = $this->withAttachments($payload, $email);
         $idempotencyKey = $this->jobs->idempotencyKey($payload);
 
@@ -91,13 +101,34 @@ class MailvoidrTransport extends AbstractTransport
     }
 
     /**
-     * An earlier attempt of the same job sent this email. Only its files differ: a PDF made
-     * again is rarely the same byte for byte.
+     * An earlier attempt of the same job sent this email. Only its files or headers differ: a PDF
+     * made again is rarely the same byte for byte, and an unsubscribe link may be signed again.
      */
     private function alreadySent(MailvoidrException $exception): bool
     {
         return $exception->statusCode === 422
             && str_contains($exception->getMessage(), 'Idempotency-Key was already used');
+    }
+
+    /**
+     * Headers set on the mailable, such as List-Unsubscribe, References, tags and metadata.
+     *
+     * @return array<string, string>
+     */
+    private function customHeaders(Headers $headers): array
+    {
+        $custom = [];
+
+        foreach ($headers->all() as $header) {
+            // Symfony folds long values over several lines, and the API takes a single one.
+            $value = trim((string) preg_replace('/\r?\n[ \t]*/', ' ', $header->getBodyAsString()));
+
+            if ($value !== '' && preg_match(self::RESERVED_HEADERS, $header->getName()) !== 1) {
+                $custom[$header->getName()] = $value;
+            }
+        }
+
+        return $custom;
     }
 
     /**

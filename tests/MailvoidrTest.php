@@ -4,6 +4,10 @@ namespace Mailvoidr\Laravel\Tests;
 
 use Illuminate\Contracts\Queue\Job;
 use Illuminate\Http\Client\Request;
+use Illuminate\Mail\Mailable;
+use Illuminate\Mail\Mailables\Content;
+use Illuminate\Mail\Mailables\Envelope;
+use Illuminate\Mail\Mailables\Headers;
 use Illuminate\Queue\Events\JobExceptionOccurred;
 use Illuminate\Queue\Events\JobProcessed;
 use Illuminate\Queue\Events\JobProcessing;
@@ -252,6 +256,59 @@ class MailvoidrTest extends TestCase
             ['filename' => 'sign.png', 'content' => base64_encode('sign'), 'content_type' => 'image/png', 'content_id' => 'file-2@mailvoidr'],
             ['filename' => 'meet.ics', 'content' => base64_encode('ics'), 'content_type' => 'text/calendar; method=REQUEST'],
         ], $data['attachments']);
+    }
+
+    public function test_sends_the_headers_of_a_mailable(): void
+    {
+        Http::fake(['*' => Http::response($this->queued(), 202)]);
+        $url = '<https://acme.com/u/'.str_repeat('a', 200).'>, <mailto:u@acme.com>';
+        $ids = array_map(fn (int $i) => "message-{$i}@acme.com", range(1, 20));
+
+        Mail::to('to@x.com')->send(new class($url, $ids) extends Mailable
+        {
+            public function __construct(private string $url, private array $ids) {}
+
+            public function envelope(): Envelope
+            {
+                return new Envelope(replyTo: 'r@x.com', subject: 'Re: Hi', tags: ['news'], metadata: ['order' => 7]);
+            }
+
+            public function headers(): Headers
+            {
+                return new Headers('own-id@acme.com', $this->ids, ['List-Unsubscribe' => $this->url, 'X-Team' => str_repeat('Équipe ', 20)]);
+            }
+
+            public function content(): Content
+            {
+                return new Content(htmlString: '<p>Hi</p>');
+            }
+        });
+
+        $headers = $this->sent()->data()['headers'];
+        $this->assertSame(str_repeat('Équipe ', 20), iconv_mime_decode($headers['X-Team'], 0, 'UTF-8').' ');
+        $this->assertDoesNotMatchRegularExpression('/[^\x20-\x7E]/', $headers['X-Team']);
+        unset($headers['X-Team']);
+        $this->assertEquals([
+            'List-Unsubscribe' => $url,
+            'References' => '<'.implode('> <', $ids).'>',
+            'X-Tag' => 'news',
+            'X-Metadata-order' => '7',
+        ], $headers);
+    }
+
+    public function test_a_retried_job_does_not_send_again_when_only_a_header_changed(): void
+    {
+        Http::fake(['*' => Http::response($this->queued(), 202)]);
+        $job = $this->job('job-1');
+
+        foreach (['first', 'second'] as $signature) {
+            event(new JobProcessing('redis', $job));
+            Mail::raw('Hi', fn ($m) => $m->to('to@x.com')->subject('Hi')
+                ->getHeaders()->addTextHeader('List-Unsubscribe', "<https://acme.com/u?s={$signature}>"));
+            event(new JobExceptionOccurred('redis', $job, new \RuntimeException));
+        }
+
+        $this->assertSame($this->sent(0)->header('Idempotency-Key'), $this->sent(1)->header('Idempotency-Key'));
     }
 
     public function test_an_email_whose_files_are_refused_is_an_error(): void
